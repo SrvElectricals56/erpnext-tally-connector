@@ -69,6 +69,10 @@ def send(request, timeout, error_type):
 			detail = exc.read().decode("utf-8", errors="replace")
 			raise error_type(f"Tally returned HTTP {exc.code}: {detail[:1000]}") from exc
 		except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+			reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+			if isinstance(reason, ConnectionRefusedError):
+				# The socket never connected, so Tally could not receive the request.
+				raise error_type(f"Tally gateway is unavailable: {reason}") from exc
 			# Closing the socket does not cancel the operation inside Tally. Keep the
 			# circuit open across newly constructed clients and scheduler/health calls.
 			state.uncertain = True

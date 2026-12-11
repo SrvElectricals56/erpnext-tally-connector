@@ -1,6 +1,7 @@
 """Regression coverage for bounded work and unknown Tally request outcomes."""
 
 import threading
+import urllib.error
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -25,6 +26,20 @@ class TestTallyTransportSafety(TestCase):
 		with self.assertRaisesRegex(BridgeRequestError, "paused"):
 			TallyClient().post_xml("<ENVELOPE/>")
 		self.assertEqual(open_url.call_count, 1)
+
+	@patch("express_tally.bridge.tally_transport.time.sleep")
+	@patch("express_tally.bridge.tally_transport.urllib.request.urlopen")
+	def test_connection_refusal_allows_the_next_scheduled_attempt(self, open_url, sleep):
+		response = Mock()
+		response.__enter__ = Mock(return_value=response)
+		response.__exit__ = Mock(return_value=False)
+		response.read.return_value = b"OK"
+		open_url.side_effect = [urllib.error.URLError(ConnectionRefusedError("closed")), response]
+		with self.assertRaisesRegex(BridgeRequestError, "gateway is unavailable"):
+			TallyClient().post_xml("<ENVELOPE/>")
+		self.assertEqual(open_url.call_count, 1)
+		self.assertEqual(TallyClient().post_xml("<ENVELOPE/>"), "OK")
+		self.assertEqual(open_url.call_count, 2)
 
 	@patch("express_tally.bridge.tally_transport.urllib.request.urlopen")
 	def test_concurrent_client_does_not_queue_another_request(self, open_url):

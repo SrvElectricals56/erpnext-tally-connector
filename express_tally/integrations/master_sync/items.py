@@ -5,6 +5,8 @@ from datetime import date
 import frappe
 from frappe.utils import cint, flt
 
+from express_tally.bridge.common import stock_item_description
+
 from .constants import TALLY_PRIMARY
 from .names import _alias_list, _has_column, _message, _text
 
@@ -91,7 +93,7 @@ def _item_messages(
 			parent=parent,
 			**{
 				"base units": uom,
-				"description": description,
+				"description": stock_item_description(description, code),
 				"gstapplicable": "Applicable" if item.get("gst_hsn_code") else "Not Applicable",
 				"gsttypeofsupply": "Goods" if cint(item.get("is_stock_item")) else "Services",
 				"isbatchwiseon": bool(cint(item.get("has_batch_no"))),
@@ -101,9 +103,7 @@ def _item_messages(
 				"ignoregodowns": not bool(cint(item.get("is_stock_item"))),
 				"iscostcentreson": False,
 				"iscosttrackingon": False,
-				"language name": _alias_list(
-					tally_name, [code, f"ERPNext:Item:{code}"]
-				),
+				"language name": _alias_list(tally_name, [code]),
 				"hsncode": item.get("gst_hsn_code") or None,
 				"partno": code,
 			},

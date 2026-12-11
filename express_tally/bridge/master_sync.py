@@ -13,6 +13,7 @@ from express_tally import __version__ as bridge_version
 
 from .clients import BridgeRequestError
 from .collection_gateway import build_collection_export, parse_collection_export
+from .common import ITEM_CODE_MARKER, WAREHOUSE_CODE_MARKER, stock_item_description
 from .master_trace import MasterTrace
 from .normalization import master_name
 from .voucher_readback import tally_xml_date
@@ -414,6 +415,7 @@ class MasterSyncService:
 			else:
 				clamped = 0
 			batches, dropped_item_values = sanitize_item_messages(batches)
+			self._keep_warehouse_codes_out_of_picker(batches)
 			party_groups_applied = self._apply_party_groups(batches)
 			if party_groups_applied:
 				trace.write("party_groups_applied", count=party_groups_applied)
@@ -602,7 +604,7 @@ class MasterSyncService:
 
 		Tally's JSON importer refuses some item names outright without saying
 		why, while the same record is accepted under a suffixed name. Retry
-		with a suffix and keep the ERPNext name as the alias.
+		with a suffix and retain the ERPNext item code.
 		"""
 		totals = {"created": 0, "altered": 0, "ignored": 0, "errors": 0}
 		for row in chunk:
@@ -619,9 +621,7 @@ class MasterSyncService:
 				renamed = original + suffix
 				candidate["name"] = renamed
 				candidate.setdefault("metadata", {})["name"] = renamed
-				for group in candidate.get("language name") or ():
-					if isinstance(group, dict) and isinstance(group.get("name"), list):
-						group["name"] = [renamed, f"ERPNext:Item:{original}"]
+				self._set_item_alias_after_rename(candidate, original, renamed)
 				retry = self._import_chunk([candidate], "items")
 				if retry.success:
 					self._item_alias_updates[original] = renamed
@@ -667,6 +667,31 @@ class MasterSyncService:
 		except OSError as exc:
 			LOGGER.warning("Could not save %s: %s", filename, exc)
 
+	@staticmethod
+	def _keep_warehouse_codes_out_of_picker(batches):
+		prefix = "ERPNext:Warehouse:"
+		for batch in batches:
+			if batch.get("key") != "warehouses":
+				continue
+			for message in batch.get("tallymessage") or ():
+				for group in message.get("language name") or ():
+					names = group.get("name")
+					if not isinstance(names, list):
+						continue
+					for alias in names:
+						if not isinstance(alias, str) or not alias.startswith(prefix):
+							continue
+						code = alias.removeprefix(prefix)
+						marker = WAREHOUSE_CODE_MARKER + code
+						narration = (message.get("narration") or "").rstrip()
+						if not narration.endswith(marker):
+							message["narration"] = (narration + "\n" + marker).lstrip()
+						group["name"] = [
+							name for name in names if name != alias
+							and (name != code or name == message_name(message))
+						]
+						break
+
 	def _apply_item_aliases(self, batches, aliases):
 		"""Rename items previously mapped, and keep the ERPNext name as alias."""
 		if not aliases:
@@ -681,9 +706,19 @@ class MasterSyncService:
 					continue
 				message["name"] = renamed
 				message.setdefault("metadata", {})["name"] = renamed
-				for group in message.get("language name") or ():
-					if isinstance(group, dict) and isinstance(group.get("name"), list):
-						group["name"] = [renamed, f"ERPNext:Item:{original}"]
+				self._set_item_alias_after_rename(message, original, renamed)
+
+	@staticmethod
+	def _set_item_alias_after_rename(message, original, renamed):
+		description = message.get("description") or ""
+		_, marker, code = description.rpartition(ITEM_CODE_MARKER)
+		code = (code.strip() if marker else "") or message.get("partno") or original
+		message["description"] = stock_item_description(description, code)
+		for group in message.get("language name") or ():
+			if isinstance(group, dict) and isinstance(group.get("name"), list):
+				names = group["name"]
+				metadata = [value for value in names if isinstance(value, dict)]
+				group["name"] = [*metadata, renamed, code]
 
 	def _books_from(self):
 		"""Return the configured Tally company's books-start date as yyyymmdd."""

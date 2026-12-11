@@ -120,7 +120,9 @@ class TestTallyJSONGateway(TestCase):
 		self.assertEqual(stock_item["metadata"]["type"], "Stock Item")
 		self.assertEqual(stock_item["name"], "Item One")
 		self.assertNotIn("partno", stock_item)
-		self.assertIn("ERPNext:Item:ITEM-1", stock_item["language name"][0]["name"])
+		self.assertIn("ITEM-1", stock_item["language name"][0]["name"])
+		self.assertNotIn("ERPNext:Item:ITEM-1", stock_item["language name"][0]["name"])
+		self.assertTrue(stock_item["description"].endswith("ERPNext Item Code: ITEM-1"))
 
 	def test_voucher_contains_balanced_order_and_inventory_details(self):
 		request = build_voucher_import(sample_order(), "Test Company", "target-1")

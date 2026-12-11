@@ -352,7 +352,9 @@ class TestItemMapping(TestCase):
 		self.assertEqual(message["reorderlevel"], "7.00")
 		self.assertEqual(message["barcodes"][0]["barcode"], "123456")
 		self.assertEqual(message["uoms"][0]["uom"], "Box")
-		self.assertIn("ERPNext:Item:ITEM-1", message["language name"][0]["name"])
+		self.assertIn("ITEM-1", message["language name"][0]["name"])
+		self.assertNotIn("ERPNext:Item:ITEM-1", message["language name"][0]["name"])
+		self.assertTrue(message["description"].endswith("ERPNext Item Code: ITEM-1"))
 		self.assertIn("Item One", message["language name"][0]["name"])
 
 

@@ -4,6 +4,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 
+from .common import stock_item_description
 from .xml_gateway import stock_item_name
 
 
@@ -87,18 +88,16 @@ def _ledger(name, parent, billwise=False, gstin="", country="", *, affects_stock
 def _stock_item(item):
 	tally_name = stock_item_name(item)
 	names = [{"metadata": True, "type": "String"}, tally_name]
-	for alias in (item["item_code"], f"ERPNext:Item:{item['item_code']}"):
-		if alias and alias.casefold() != tally_name.casefold() and alias not in names:
-			names.append(alias)
+	code = item["item_code"]
+	if code and code.casefold() != tally_name.casefold():
+		names.append(code)
 	stock_item = {
 		"metadata": _metadata("Stock Item", tally_name),
 		"name": tally_name,
 		"parent": item.get("item_group") or "\x04 Primary",
 		"base units": item["stock_uom"],
 		"gsttypeofsupply": "Goods",
-		# The ERPNext item code is kept in the aliases below. TallyPrime
-		# rejects partno on an existing Stock Item and on codes containing
-		# spaces, so it is not sent here.
+		"description": stock_item_description(item.get("description") or item.get("item_name"), code),
 		"language name": [{"name": names, "language id": " 1033"}],
 	}
 	if item.get("hsn_code"):

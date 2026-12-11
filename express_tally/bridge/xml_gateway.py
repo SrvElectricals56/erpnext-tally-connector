@@ -361,13 +361,13 @@ def build_stock_journal_import(order, company, target_id):
 	"""Build a Tally Stock Journal for one ERPNext Stock Entry.
 
 	Each item contributes a source leg (issue) and a target leg (receipt) when
-	both godowns are known, which covers Material Transfer. Material Issue and
-	Material Receipt supply only one side. Amounts are signed so Tally sees the
-	issue as negative and the receipt as positive.
+	both godowns are known. Tally stores the receipt value as a debit and the
+	issue value as a credit.
 	"""
 	root, message = _import_envelope("Vouchers", company)
 	attributes, remote_id = _voucher_attributes(order, target_id)
-	attributes["OBJVIEW"] = "Inventory Voucher View"
+	stock_journal_view = "Consumption Voucher View"
+	attributes["OBJVIEW"] = stock_journal_view
 	voucher = _element(message, "VOUCHER", **attributes)
 	_element(voucher, "GUID", remote_id)
 	_element(voucher, "DATE", _date(order["transaction_date"]))
@@ -376,7 +376,7 @@ def build_stock_journal_import(order, company, target_id):
 	_element(voucher, "VOUCHERNUMBER", order.get("source_name") or "")
 	_element(voucher, "REFERENCE", order.get("source_name") or "")
 	_element(voucher, "NARRATION", order.get("narration") or "")
-	_element(voucher, "PERSISTEDVIEW", "Inventory Voucher View")
+	_element(voucher, "PERSISTEDVIEW", stock_journal_view)
 	_element(voucher, "ISOPTIONAL", "No")
 
 	for item in order.get("items") or ():
@@ -391,10 +391,10 @@ def build_stock_journal_import(order, company, target_id):
 		):
 			if not godown:
 				continue
-			signed = -amount if outgoing else amount
+			signed = amount if outgoing else -amount
 			entry = _element(voucher, "INVENTORYENTRIESOUT.LIST" if outgoing else "INVENTORYENTRIESIN.LIST")
 			_element(entry, "STOCKITEMNAME", item.get("item") or "")
-			_element(entry, "ISDEEMEDPOSITIVE", _yes_no(outgoing))
+			_element(entry, "ISDEEMEDPOSITIVE", _yes_no(not outgoing))
 			_element(entry, "ACTUALQTY", quantity_text)
 			_element(entry, "BILLEDQTY", quantity_text)
 			_element(entry, "RATE", f"{_amount(rate)}/{unit}")
@@ -459,12 +459,12 @@ def stock_item_name(item):
 	return re.sub(r"\s+", " ", str(name)).strip()
 
 
-def _sales_inventory_entry(parent, tag, item, sales_ledger=None):
-	amount = Decimal(str(item["amount"] or 0))
+def _invoice_inventory_entry(parent, tag, item, allocation_ledger=None, *, inward=False):
+	amount = Decimal(str(item["amount"] or 0)) * (-1 if inward else 1)
 	entry = _element(parent, tag)
 	_element(entry, "STOCKITEMNAME", stock_item_name(item))
-	_element(entry, "ISDEEMEDPOSITIVE", _yes_no(Decimal(str(item["stock_qty"])) < 0))
-	if amount or sales_ledger:
+	_element(entry, "ISDEEMEDPOSITIVE", _yes_no(inward or Decimal(str(item["stock_qty"])) < 0))
+	if amount or allocation_ledger:
 		_element(entry, "RATE", f"{_amount(item['rate'])}/{item['stock_uom']}")
 		_element(entry, "AMOUNT", _amount(amount))
 	qty = _quantity(item["stock_qty"], item["stock_uom"])
@@ -475,12 +475,12 @@ def _sales_inventory_entry(parent, tag, item, sales_ledger=None):
 		_element(batch, "GODOWNNAME", item["warehouse"])
 		_element(batch, "BATCHNAME", "Primary Batch")
 		_element(batch, "DESTINATIONGODOWNNAME", item["warehouse"])
-		if amount or sales_ledger:
+		if amount or allocation_ledger:
 			_element(batch, "AMOUNT", _amount(amount))
 		_element(batch, "ACTUALQTY", qty)
 		_element(batch, "BILLEDQTY", qty)
-	if sales_ledger:
-		_ledger_entry(entry, "ACCOUNTINGALLOCATIONS.LIST", sales_ledger, amount, include_zero=True)
+	if allocation_ledger:
+		_ledger_entry(entry, "ACCOUNTINGALLOCATIONS.LIST", allocation_ledger, amount, include_zero=True)
 
 
 def _ledger_entry(parent, tag, ledger, amount, *, party=False, include_zero=False):
@@ -515,9 +515,12 @@ def build_voucher_import(order, company, target_id):
 	if order["operation"] == "Cancel":
 		return ET.tostring(root, encoding="unicode")
 
+	purchase = attributes["VCHTYPE"] == "Purchase"
+	sign = -1 if purchase else 1
+	party = order["supplier" if purchase else "customer"]["name"]
 	_element(voucher, "REFERENCE", order.get("reference") or order["name"])
-	_element(voucher, "PARTYNAME", order["customer"]["name"])
-	_element(voucher, "PARTYLEDGERNAME", order["customer"]["name"])
+	_element(voucher, "PARTYNAME", party)
+	_element(voucher, "PARTYLEDGERNAME", party)
 	source_doctype = order.get("source_doctype", "Sales Order")
 	narration = order.get("narration") or f"ERPNext {source_doctype} {order['name']}"
 	if order.get("origin_marker"):
@@ -531,44 +534,45 @@ def build_voucher_import(order, company, target_id):
 	_element(voucher, "ISORDER", "No")
 	_element(voucher, "ISOPTIONAL", "No")
 
-	party_amount = -Decimal(str(order["grand_total"] or 0))
+	party_amount = -sign * Decimal(str(order["grand_total"] or 0))
+	require_zero_allocations = purchase or bool(order.get("explicit_zero_sales_allocations"))
 	party_entry = _ledger_entry(
-		voucher, "LEDGERENTRIES.LIST", order["customer"]["name"], party_amount, party=True
+		voucher, "LEDGERENTRIES.LIST", party, party_amount, party=True, include_zero=require_zero_allocations,
 	)
 	if party_amount:
 		bill = _element(party_entry, "BILLALLOCATIONS.LIST")
-		_element(bill, "NAME", order["name"])
+		_element(bill, "NAME", (order.get("supplier_bill") if purchase else None) or order["name"])
 		_element(bill, "BILLTYPE", "New Ref")
 		_element(bill, "AMOUNT", _amount(party_amount))
 
-	sales_ledger = order["sales_ledger"]
+	transaction_ledger = order["purchase_ledger" if purchase else "sales_ledger"]
 	# Item-invoice vouchers derive the sales posting from each stock line's
 	# accounting allocation, so they must not also carry a Sales ledger entry.
 	if not item_invoice:
 		net_total = Decimal(
 			str(order.get("net_total") or sum(Decimal(str(item["amount"] or 0)) for item in items))
 		)
-		sales_entry = _ledger_entry(voucher, "LEDGERENTRIES.LIST", sales_ledger, net_total)
+		ledger_entry = _ledger_entry(voucher, "LEDGERENTRIES.LIST", transaction_ledger, sign * net_total)
 		for item in items:
-			_sales_inventory_entry(sales_entry, "INVENTORYALLOCATIONS.LIST", item)
+			_invoice_inventory_entry(ledger_entry, "INVENTORYALLOCATIONS.LIST", item, inward=purchase)
 
 	for tax in order["taxes"]:
 		_ledger_entry(
-			voucher, "LEDGERENTRIES.LIST", tax["ledger"], Decimal(str(tax["amount"] or 0)),
+			voucher, "LEDGERENTRIES.LIST", tax["ledger"], sign * Decimal(str(tax["amount"] or 0)),
 			include_zero=True,
 		)
 	if order.get("rounding_adjustment"):
 		_ledger_entry(
 			voucher, "LEDGERENTRIES.LIST", order["round_off_ledger"],
-			Decimal(str(order["rounding_adjustment"])),
+			sign * Decimal(str(order["rounding_adjustment"])),
 		)
 
 	if item_invoice:
 		for item in items:
-			# Zero-value lines keep quantities but omit zero allocations.
-			allocation_ledger = sales_ledger if Decimal(str(item["amount"] or 0)) else None
-			_sales_inventory_entry(
-				voucher, "ALLINVENTORYENTRIES.LIST", item, allocation_ledger
+			# Tally requires explicit accounting allocations for fully zero-value vouchers.
+			allocation_ledger = transaction_ledger if require_zero_allocations or Decimal(str(item["amount"] or 0)) else None
+			_invoice_inventory_entry(
+				voucher, "ALLINVENTORYENTRIES.LIST", item, allocation_ledger, inward=purchase
 			)
 	return ET.tostring(root, encoding="unicode")
 

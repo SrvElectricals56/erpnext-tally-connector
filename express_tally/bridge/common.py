@@ -13,6 +13,17 @@ NUMBER_PATTERN = re.compile(r"[-+]?\d+(?:\.\d+)?")
 SUCCESS_STATUSES = frozenset({"success", "already exists", "skipped"})
 ZERO_MONEY = Decimal("0.00")
 MONEY_QUANTUM = Decimal("0.01")
+ITEM_CODE_MARKER = "ERPNext Item Code: "
+WAREHOUSE_CODE_MARKER = "ERPNext warehouse: "
+CUSTOMER_CODE_MARKER = "ERPNext customer: "
+
+
+def stock_item_description(description, code):
+	"""Keep the ERP item identity in the description, outside the item picker."""
+	description = str(description or "").strip()
+	if not code or description.endswith(f"{ITEM_CODE_MARKER}{code}"):
+		return description
+	return f"{description}\n{ITEM_CODE_MARKER}{code}".lstrip()
 
 
 def parse_number(value, default=0.0):
